@@ -626,6 +626,10 @@ function stopGeneration(savePartialResponse = true) {
     }
 
     // 如果有部分响应内容，保存到历史记录
+    if (currentAiContentDiv && !currentFullResponse) {
+        const waiting = currentAiContentDiv.querySelector('.thinking-status');
+        if (waiting) waiting.outerHTML = '<span class="error-text">已停止生成</span>';
+    }
     if (savePartialResponse && currentAiContentDiv && currentFullResponse) {
         // 添加重试按钮
         appendRetryButton(currentAiContentDiv);
@@ -1541,7 +1545,7 @@ async function generateText(prompt, model) {
     isGenerating = true;
     currentFullResponse = ''; // 重置全局响应内容
 
-    const { contentDiv: aiContentDiv } = appendMessage('ai', 'AI思考中...');
+    const { contentDiv: aiContentDiv } = appendMessage('ai', 'AI响应中...');
     currentAiContentDiv = aiContentDiv; // 保存到全局变量
     // 移除加载中的重试按钮
     const loadingToolbar = aiContentDiv.querySelector('.message-toolbar');
@@ -1570,10 +1574,21 @@ async function generateText(prompt, model) {
         const reader = res.body.getReader();
         const decoder = new TextDecoder("utf-8");
 
-        aiContentDiv.innerHTML = "";
+        // 等待首个正文前保留提示：显示已等待时长与模型当前思考/搜索进度
+        const waitStart = Date.now();
+        aiContentDiv.innerHTML = `<div class="thinking-status"><span class="thinking-dot"></span><span class="thinking-label">AI思考中… <span class="thinking-elapsed">0s</span></span><div class="thinking-detail"></div></div>`;
+        const elapsedEl = aiContentDiv.querySelector('.thinking-elapsed');
+        const detailEl = aiContentDiv.querySelector('.thinking-detail');
+        let gotContent = false;
+        let waitTimer = setInterval(() => {
+            if (elapsedEl) elapsedEl.textContent = `${Math.round((Date.now() - waitStart) / 1000)}s`;
+        }, 1000);
+        const stopWaitTimer = () => { if (waitTimer) { clearInterval(waitTimer); waitTimer = null; } };
 
         let buffer = "";
-        while (true) {
+        let streamDone = false;
+        try {
+        while (!streamDone) {
             // 检查是否被取消
             if (currentAbortController && currentAbortController.signal.aborted) {
                 reader.cancel();
@@ -1591,30 +1606,47 @@ async function generateText(prompt, model) {
             for (const line of lines) {
                 if (line.startsWith('data: ')) {
                     const dataStr = line.slice(6);
-                    if (dataStr === '[DONE]') break;
+                    if (dataStr === '[DONE]') { streamDone = true; break; }
 
-                    try {
-                        const data = JSON.parse(dataStr);
-                        const delta = data.choices[0].delta || {};
+                    let data;
+                    try { data = JSON.parse(dataStr); } catch (e) { continue; }
 
-                        if (delta.content) {
-                            const content = delta.content || "";
+                    if (data.error) {
+                        const msg = typeof data.error === 'string' ? data.error : (data.error.message || JSON.stringify(data.error));
+                        throw new Error(msg);
+                    }
 
-                            fullResponse += content;
-                            currentFullResponse = fullResponse; // 同步到全局变量
+                    if (data.status) {
+                        if (!gotContent && detailEl) detailEl.textContent = data.status;
+                        continue;
+                    }
 
-                            // 流式更新时使用轻量级渲染
-                            renderMarkdownStreaming(fullResponse, aiContentDiv);
-
-                            // 不再自动滚动，让用户完全用鼠标自主控制浏览位置
+                    const delta = (data.choices && data.choices[0] && data.choices[0].delta) || {};
+                    if (delta.content) {
+                        if (!gotContent) {
+                            gotContent = true;
+                            stopWaitTimer();
                         }
-                    } catch (e) { }
+                        fullResponse += delta.content;
+                        currentFullResponse = fullResponse; // 同步到全局变量
+
+                        // 流式更新时使用轻量级渲染
+                        renderMarkdownStreaming(fullResponse, aiContentDiv);
+
+                        // 不再自动滚动，让用户完全用鼠标自主控制浏览位置
+                    }
                 }
             }
+        }
+        } finally {
+            stopWaitTimer();
         }
 
         // 只有在未被取消时才保存和显示结果
         if (!currentAbortController || !currentAbortController.signal.aborted) {
+            if (!gotContent) {
+                throw new Error('模型未返回任何内容，请重试');
+            }
             // 流式传输结束，完成最终渲染（包含数学公式）
             finalizeMarkdownRender(aiContentDiv);
 

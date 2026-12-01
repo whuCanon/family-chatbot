@@ -5,6 +5,8 @@ import glob
 import uuid
 import base64
 import shutil
+import queue
+import threading
 import requests
 from flask import Flask, request, jsonify, send_from_directory, session, Response, stream_with_context
 from dotenv import load_dotenv
@@ -442,6 +444,13 @@ def convert_openai_to_gemini(messages):
             gemini_contents.append({"role": gemini_role, "parts": parts})
     return gemini_contents
 
+def extract_thought_title(text):
+    """从思考摘要中提取标题（通常是首行的 **加粗标题**），否则取首行截断"""
+    if not text:
+        return ""
+    first = text.strip().split('\n', 1)[0].strip().strip('*').strip()
+    return first[:80]
+
 def stream_gemini_native(model_name, messages, web_search=False):
     """使用 Google Gemini 原生 API 进行流式生成，支持网络搜索 Grounding"""
     if model_name in ["gemini-4", "gemini-4.0", "gemini-4-pro", "gemini-4-argon", "gemini-3.1-pro-preview"]:
@@ -449,7 +458,8 @@ def stream_gemini_native(model_name, messages, web_search=False):
     elif model_name in ["gemini-4-flash"]:
         model_name = "gemini-4-hydrogen"
 
-    target_url = GEMINI_NATIVE_URL.format(model=model_name) + f"?key={GEMINI_API_KEY}"
+    # alt=sse：按 SSE 逐块返回，每块是一行完整 JSON，便于实时转发
+    target_url = GEMINI_NATIVE_URL.format(model=model_name) + f"?alt=sse&key={GEMINI_API_KEY}"
     print(f"[Gemini Native] Generating content with model: {model_name}, web_search: {web_search}")
     headers = {"Content-Type": "application/json"}
     contents = convert_openai_to_gemini(messages)
@@ -459,6 +469,9 @@ def stream_gemini_native(model_name, messages, web_search=False):
     }
     if not model_name.startswith("gemini-4"):
         generation_config["temperature"] = TEMPERATURE
+    else:
+        # 返回思考摘要，用于在等待期间给前端展示进度
+        generation_config["thinkingConfig"] = {"includeThoughts": True}
 
     payload = {
         "contents": contents,
@@ -470,38 +483,40 @@ def stream_gemini_native(model_name, messages, web_search=False):
         payload["tools"] = [{"google_search": {}}]
 
     try:
-        with requests.post(target_url, json=payload, headers=headers, stream=True, timeout=60) as resp:
+        # (连接超时, 读取超时)：Pro 模型 + 联网搜索在首个 token 前可能思考较久
+        with requests.post(target_url, json=payload, headers=headers, stream=True, timeout=(10, 300)) as resp:
             if resp.status_code != 200:
                 error_msg = f"Gemini API Error ({resp.status_code}): {resp.text}"
                 print(error_msg)
                 yield f"data: {json.dumps({'error': error_msg})}\n\n"
                 return
 
-            buffer = ""
             grounding_meta = None
-            for line in resp.iter_lines():
+            searching_notified = False
+            for line in resp.iter_lines(chunk_size=None):
                 if not line: continue
                 decoded_line = line.decode('utf-8').strip()
-                buffer += decoded_line
+                if not decoded_line.startswith('data:'):
+                    continue
 
-                clean_buffer = buffer
-                if clean_buffer.startswith(','): clean_buffer = clean_buffer[1:]
-                if clean_buffer.startswith('['): clean_buffer = clean_buffer[1:]
-                if clean_buffer.endswith(','): clean_buffer = clean_buffer[:-1]
-                if clean_buffer.endswith(']'): clean_buffer = clean_buffer[:-1]
-                
                 try:
-                    chunk_json = json.loads(clean_buffer)
-                    buffer = "" 
+                    chunk_json = json.loads(decoded_line[5:])
                     candidates = chunk_json.get('candidates', [])
                     if candidates:
                         cand = candidates[0]
                         if cand.get('groundingMetadata'):
                             grounding_meta = cand.get('groundingMetadata')
+                            if not searching_notified and grounding_meta.get('webSearchQueries'):
+                                searching_notified = True
+                                q_text = "、".join(grounding_meta['webSearchQueries'][:3])
+                                yield f"data: {json.dumps({'status': f'已搜索：{q_text}'}, ensure_ascii=False)}\n\n"
                         parts = cand.get('content', {}).get('parts', [])
                         text_chunk = ""
                         for part in parts:
                             if part.get('thought'):
+                                summary = extract_thought_title(part.get('text', ''))
+                                if summary:
+                                    yield f"data: {json.dumps({'status': summary}, ensure_ascii=False)}\n\n"
                                 continue
                             if 'text' in part: text_chunk += part['text']
                         if text_chunk:
@@ -517,7 +532,6 @@ def stream_gemini_native(model_name, messages, web_search=False):
                     continue
                 except Exception as e:
                     print(f"Gemini Parse Error: {e}")
-                    buffer = ""
 
             if web_search and grounding_meta:
                 sources = []
@@ -616,7 +630,53 @@ def chat_proxy():
     if len(raw_messages) > MAX_HISTORY:
         raw_messages = raw_messages[-MAX_HISTORY:]
 
-    return Response(stream_with_context(stream_gemini_native(model, raw_messages, web_search=web_search)), content_type='text/event-stream')
+    resp = Response(
+        stream_with_context(with_keepalive(stream_gemini_native(model, raw_messages, web_search=web_search))),
+        content_type='text/event-stream'
+    )
+    resp.headers['Cache-Control'] = 'no-cache'
+    resp.headers['X-Accel-Buffering'] = 'no'  # 让 nginx 不缓冲流式输出
+    return resp
+
+KEEPALIVE_INTERVAL = 15  # 秒
+
+def with_keepalive(gen, interval=KEEPALIVE_INTERVAL):
+    """在后台线程消费上游生成器；立即发送一条 SSE 注释以尽快发出响应头，
+    并在上游长时间无输出（如模型思考/搜索）时定期发送保活注释，避免反向代理超时。"""
+    q = queue.Queue()
+    stop = threading.Event()
+    _END = object()
+
+    def worker():
+        try:
+            for item in gen:
+                if stop.is_set():
+                    break
+                q.put(item)
+        except Exception as e:
+            q.put(f"data: {json.dumps({'error': str(e)})}\n\n")
+        finally:
+            try:
+                gen.close()
+            except Exception:
+                pass
+            q.put(_END)
+
+    threading.Thread(target=worker, daemon=True).start()
+    try:
+        yield ": connected\n\n"
+        while True:
+            try:
+                item = q.get(timeout=interval)
+            except queue.Empty:
+                yield ": keepalive\n\n"
+                continue
+            if item is _END:
+                break
+            yield item
+    finally:
+        # 客户端断开时通知后台线程尽快停止
+        stop.set()
 
 @app.route('/api/images/generations', methods=['POST'])
 def image_proxy():

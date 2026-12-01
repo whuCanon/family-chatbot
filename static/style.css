@@ -2310,3 +2310,37 @@ select#model-select:hover, select#resolution-select:hover, select#aspect-ratio-s
 [data-theme="light"] .search-toggle-btn.active { background: rgba(99, 102, 241, 0.1); }
 [data-theme="light"] .search-toggle-btn .toggle-track { background: #d4d4d8; }
 [data-theme="light"] .search-toggle-btn .toggle-thumb { background: #ffffff; box-shadow: 0 1px 2px rgba(0, 0, 0, 0.3); }
+
+/* 等待模型首个输出时的进度提示 */
+.thinking-status {
+    color: var(--text-secondary);
+    font-size: 0.95em;
+    line-height: 1.6;
+}
+.thinking-dot {
+    display: inline-block;
+    width: 8px;
+    height: 8px;
+    margin-right: 8px;
+    border-radius: 50%;
+    background: var(--accent-color);
+    vertical-align: middle;
+    animation: thinking-pulse 1.2s ease-in-out infinite;
+}
+.thinking-elapsed {
+    font-variant-numeric: tabular-nums;
+    opacity: 0.8;
+}
+.thinking-detail {
+    margin-top: 4px;
+    font-size: 0.88em;
+    opacity: 0.85;
+    word-break: break-word;
+}
+.thinking-detail:empty {
+    display: none;
+}
+@keyframes thinking-pulse {
+    0%, 100% { opacity: 0.3; transform: scale(0.85); }
+    50% { opacity: 1; transform: scale(1.15); }
+}
