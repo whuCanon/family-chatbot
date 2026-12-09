@@ -7,6 +7,7 @@ import base64
 import shutil
 import queue
 import threading
+import concurrent.futures
 import requests
 from flask import Flask, request, jsonify, send_from_directory, session, Response, stream_with_context
 from dotenv import load_dotenv
@@ -68,6 +69,14 @@ IMAGE_CACHE_DIR = "logs/cache_images"
 if not os.path.exists(IMAGE_CACHE_DIR):
     os.makedirs(IMAGE_CACHE_DIR)
 
+MAX_IMAGE_GENERATION_COUNT = 4
+try:
+    DEFAULT_IMAGE_COUNT = int(os.getenv("IMAGE_GENERATION_COUNT", "1"))
+except (TypeError, ValueError):
+    DEFAULT_IMAGE_COUNT = 1
+DEFAULT_IMAGE_COUNT = max(1, min(MAX_IMAGE_GENERATION_COUNT, DEFAULT_IMAGE_COUNT))
+_cleanup_lock = threading.Lock()
+
 # --- Security & Blacklist System ---
 SECURITY_FILE = "logs/security.json"
 MAX_LOGIN_ATTEMPTS = 3
@@ -98,19 +107,22 @@ def get_client_ip():
 
 def cleanup_old_images():
     """清理旧文件/签名，保留最新的500张/个"""
-    try:
-        files = glob.glob(os.path.join(IMAGE_CACHE_DIR, "*"))
-        if len(files) <= 1000:
-            return
-        files.sort(key=os.path.getctime)
-        files_to_delete = files[:len(files) - 500]
-        for f in files_to_delete:
-            try:
-                os.remove(f)
-            except Exception as e:
-                print(f"Error deleting old cached file {f}: {e}")
-    except Exception as e:
-        print(f"Cleanup failed: {e}")
+    with _cleanup_lock:
+        try:
+            files = glob.glob(os.path.join(IMAGE_CACHE_DIR, "*"))
+            if len(files) <= 1000:
+                return
+            files.sort(key=os.path.getctime)
+            files_to_delete = files[:len(files) - 500]
+            for f in files_to_delete:
+                try:
+                    os.remove(f)
+                except FileNotFoundError:
+                    pass
+                except Exception as e:
+                    print(f"Error deleting old cached file {f}: {e}")
+        except Exception as e:
+            print(f"Cleanup failed: {e}")
 
 def has_transparency(img):
     """判断图片是否含有透明像素（RGBA/LA/调色板透明色）"""
@@ -734,11 +746,142 @@ def with_keepalive(gen, interval=KEEPALIVE_INTERVAL):
         # 客户端断开时通知后台线程尽快停止
         stop.set()
 
+def _save_generated_image_part(part):
+    """将 Gemini 返回的图片 part 落盘缓存并返回 URL 与 thoughtSignature URL"""
+    image_data_obj = part.get('inlineData') or part.get('inline_data') or {}
+    raw_b64 = image_data_obj.get('data')
+    if not raw_b64:
+        return None
+
+    img_data = base64.b64decode(raw_b64)
+
+    # 按返回的 MIME 类型保存，PNG 保留 Alpha 通道（透明背景）
+    result_mime = image_data_obj.get('mimeType') or image_data_obj.get('mime_type') or ''
+    file_ext = {"image/png": ".png", "image/webp": ".webp"}.get(result_mime, ".jpg")
+
+    filename = f"{uuid.uuid4()}"
+    filepath = os.path.join(IMAGE_CACHE_DIR, f"{filename}{file_ext}")
+    with open(filepath, "wb") as f:
+        f.write(img_data)
+
+    image_url = f"/images/cache/{filename}{file_ext}"
+
+    raw_thought_signature = part.get('thoughtSignature')
+    sig_ext = ".sig"
+    sig_path = os.path.join(IMAGE_CACHE_DIR, f"{filename}{sig_ext}")
+    with open(sig_path, "w") as f:
+        f.write(raw_thought_signature or "")
+
+    sig_url = f"/images/cache/{filename}{sig_ext}"
+    return {
+        "url": image_url,
+        "thoughtSignature": sig_url
+    }
+
+
+def _request_single_image(google_url, payload, allow_multiple_parts=False):
+    """请求一次 Gemini 生图接口并落盘保存生成的图片"""
+    headers = {"Content-Type": "application/json"}
+    try:
+        with requests.post(google_url, json=payload, headers=headers, timeout=(10, 180)) as resp:
+            if resp.status_code != 200:
+                return None, f"Gemini API Error: {resp.text}", resp.status_code
+
+            resp_json = resp.json()
+
+        candidates = resp_json.get('candidates', [])
+        if not candidates:
+            return None, "Image generation failed.", 500
+
+        parts = candidates[0].get('content', {}).get('parts', [])
+        image_parts = [
+            part for part in parts
+            if not part.get('thought') and ('inlineData' in part or 'inline_data' in part)
+        ]
+        if not image_parts:
+            for part in reversed(parts):
+                if 'inlineData' in part or 'inline_data' in part:
+                    image_parts = [part]
+                    break
+
+        if not image_parts:
+            return None, "Model refused or returned no image.", 500
+
+        selected_parts = image_parts if allow_multiple_parts else [image_parts[-1]]
+        saved_items = []
+        for part in selected_parts:
+            item = _save_generated_image_part(part)
+            if item:
+                saved_items.append(item)
+
+        if not saved_items:
+            return None, "Model refused or returned no image.", 500
+
+        return saved_items, None, 200
+    except Exception as e:
+        return None, str(e), 500
+
+
+def _stream_image_generations(google_url, payload, count):
+    """流式返回单图或多图生成结果（每完成一张立即推送 SSE 事件）"""
+    yield f"data: {json.dumps({'type': 'meta', 'count': count}, ensure_ascii=False)}\n\n"
+
+    if count <= 1:
+        items, err, _ = _request_single_image(google_url, payload, allow_multiple_parts=True)
+        if err:
+            yield f"data: {json.dumps({'type': 'error', 'index': 0, 'error': err}, ensure_ascii=False)}\n\n"
+        else:
+            for idx, item in enumerate(items):
+                event = {
+                    'type': 'image',
+                    'index': idx,
+                    'url': item['url'],
+                    'thoughtSignature': item['thoughtSignature']
+                }
+                yield f"data: {json.dumps(event, ensure_ascii=False)}\n\n"
+            cleanup_old_images()
+        yield "data: [DONE]\n\n"
+        return
+
+    executor = concurrent.futures.ThreadPoolExecutor(max_workers=min(count, MAX_IMAGE_GENERATION_COUNT))
+    try:
+        future_to_idx = {
+            executor.submit(_request_single_image, google_url, payload, False): idx
+            for idx in range(count)
+        }
+        any_saved = False
+        for future in concurrent.futures.as_completed(future_to_idx):
+            slot_idx = future_to_idx[future]
+            try:
+                items, err, _ = future.result()
+            except Exception as e:
+                items, err = None, str(e)
+
+            if err or not items:
+                yield f"data: {json.dumps({'type': 'error', 'index': slot_idx, 'error': err or 'Image generation failed.'}, ensure_ascii=False)}\n\n"
+            else:
+                any_saved = True
+                item = items[0]
+                event = {
+                    'type': 'image',
+                    'index': slot_idx,
+                    'url': item['url'],
+                    'thoughtSignature': item['thoughtSignature']
+                }
+                yield f"data: {json.dumps(event, ensure_ascii=False)}\n\n"
+
+        if any_saved:
+            cleanup_old_images()
+        yield "data: [DONE]\n\n"
+    finally:
+        executor.shutdown(wait=False, cancel_futures=True)
+
+
 @app.route('/api/images/generations', methods=['POST'])
 def image_proxy():
     if not check_session(): return jsonify({"error": "Unauthorized"}), 401
     
-    req_data = request.json
+    req_data = request.json or {}
     messages = req_data.get('messages', [])
     
     if not messages:
@@ -770,7 +913,16 @@ def image_proxy():
     if aspect_ratio in ALLOWED_ASPECT_RATIOS:
         image_config["aspectRatio"] = aspect_ratio
 
-    print(f"[Gemini Image] Requesting image generation with model: {gemini_model}, size: {image_size}, aspect_ratio: {image_config.get('aspectRatio', 'auto (model decided)')}")
+    raw_count = req_data.get('n', req_data.get('count', DEFAULT_IMAGE_COUNT))
+    try:
+        count = int(raw_count)
+    except (TypeError, ValueError):
+        count = DEFAULT_IMAGE_COUNT
+    count = max(1, min(MAX_IMAGE_GENERATION_COUNT, count))
+
+    use_stream = bool(req_data.get('stream', False))
+
+    print(f"[Gemini Image] Requesting image generation with model: {gemini_model}, size: {image_size}, aspect_ratio: {image_config.get('aspectRatio', 'auto (model decided)')}, count: {count}, stream: {use_stream}")
 
     payload = {
         "contents": gemini_contents,
@@ -779,63 +931,56 @@ def image_proxy():
             "imageConfig": image_config
         }
     }
-    headers = { "Content-Type": "application/json" }
-    
-    try:
-        resp = requests.post(google_url, json=payload, headers=headers)
-        if resp.status_code != 200: 
-            return jsonify({"error": {"message": f"Gemini API Error: {resp.text}"}}), resp.status_code
-        
-        resp_json = resp.json()
-        candidates = resp_json.get('candidates', [])
-        if not candidates: 
-            return jsonify({"error": {"message": "Image generation failed."}}), 500
-        
-        parts = candidates[0].get('content', {}).get('parts', [])
-        
-        target_part = None
-        for part in reversed(parts):
-            if 'inlineData' in part or 'inline_data' in part:
-                target_part = part
-                break
-        
-        if not target_part: 
-            return jsonify({"error": {"message": "Model refused or returned no image."}}), 500
 
-        image_data_obj = target_part.get('inlineData') or target_part.get('inline_data')
-        img_data = base64.b64decode(image_data_obj.get('data'))
-        
-        # 按返回的 MIME 类型保存，PNG 保留 Alpha 通道（透明背景）
-        result_mime = image_data_obj.get('mimeType') or image_data_obj.get('mime_type') or ''
-        file_ext = {"image/png": ".png", "image/webp": ".webp"}.get(result_mime, ".jpg")
-        
-        filename = f"{uuid.uuid4()}"
-        filepath = os.path.join(IMAGE_CACHE_DIR, f"{filename}{file_ext}")
-        
-        with open(filepath, "wb") as f:
-            f.write(img_data)
-        
-        image_url = f"/images/cache/{filename}{file_ext}"
+    if use_stream:
+        resp = Response(
+            stream_with_context(with_keepalive(_stream_image_generations(google_url, payload, count))),
+            content_type='text/event-stream'
+        )
+        resp.headers['Cache-Control'] = 'no-cache'
+        resp.headers['X-Accel-Buffering'] = 'no'
+        return resp
+
+    if count == 1:
+        items, err, status_code = _request_single_image(google_url, payload, allow_multiple_parts=True)
+        if err:
+            return jsonify({"error": {"message": err}}), status_code
         cleanup_old_images()
-
-        raw_thought_signature = target_part.get('thoughtSignature')
-        sig_ext = ".sig"
-        sig_path = os.path.join(IMAGE_CACHE_DIR, f"{filename}{sig_ext}")
-        with open(sig_path, "w") as f:
-            f.write(raw_thought_signature or "")
-
-        sig_url = f"/images/cache/{filename}{sig_ext}"
-
         return jsonify({
-            "created": int(time.time()), 
-            "data": [{
-                "url": image_url,
-                "thoughtSignature": sig_url
-            }]
+            "created": int(time.time()),
+            "data": items
         })
 
-    except Exception as e: 
-        return jsonify({"error": {"message": str(e)}}), 500
+    results_by_idx = [None] * count
+    first_error = None
+    first_status = 500
+    with concurrent.futures.ThreadPoolExecutor(max_workers=min(count, MAX_IMAGE_GENERATION_COUNT)) as executor:
+        future_to_idx = {
+            executor.submit(_request_single_image, google_url, payload, False): idx
+            for idx in range(count)
+        }
+        for future in concurrent.futures.as_completed(future_to_idx):
+            slot_idx = future_to_idx[future]
+            try:
+                items, err, status_code = future.result()
+            except Exception as e:
+                items, err, status_code = None, str(e), 500
+            if err or not items:
+                if first_error is None:
+                    first_error = err or "Image generation failed."
+                    first_status = status_code
+            else:
+                results_by_idx[slot_idx] = items[0]
+
+    results = [item for item in results_by_idx if item is not None]
+    if not results:
+        return jsonify({"error": {"message": first_error or "Image generation failed."}}), first_status
+
+    cleanup_old_images()
+    return jsonify({
+        "created": int(time.time()),
+        "data": results
+    })
 
 if __name__ == '__main__':
     app.run(host='127.0.0.1', port=8080, debug=False)

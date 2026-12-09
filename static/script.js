@@ -591,8 +591,95 @@ function renderThumbnail(container, url) {
         currentSessionImages.push(url);
     }
 
-    img.onclick = () => openLightbox(url);
+    img.onclick = () => openLightbox(url, img);
     container.appendChild(img);
+}
+
+function createGeneratedImageCard(url, index, total) {
+    const card = document.createElement('div');
+    card.className = 'generated-image-card';
+
+    const img = document.createElement('img');
+    img.src = url;
+    img.alt = total > 1 ? `Generated Image ${index + 1}` : 'Generated Image';
+    img.loading = 'lazy';
+    img.onclick = () => openLightbox(url, img);
+
+    if (!currentSessionImages.includes(url)) {
+        currentSessionImages.push(url);
+    }
+
+    const copyBtn = document.createElement('button');
+    copyBtn.type = 'button';
+    copyBtn.className = 'image-card-copy-btn';
+    copyBtn.title = '复制此图片';
+    copyBtn.setAttribute('aria-label', '复制此图片');
+    copyBtn.innerHTML = '<svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"></rect><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path></svg>';
+    copyBtn.onclick = (e) => {
+        e.stopPropagation();
+        const cards = card.parentElement
+            ? Array.from(card.parentElement.querySelectorAll('.generated-image-card:not(.loading):not(.error)'))
+            : [card];
+        const cardIndex = cards.indexOf(card);
+        const label = cards.length > 1 && cardIndex >= 0 ? `第 ${cardIndex + 1} 张图片` : '图片';
+        copyImageToClipboard(url, label);
+    };
+
+    card.appendChild(img);
+    if (total > 1) {
+        const badge = document.createElement('span');
+        badge.className = 'image-card-badge';
+        badge.textContent = `${index + 1}/${total}`;
+        card.appendChild(badge);
+    }
+    card.appendChild(copyBtn);
+    return card;
+}
+
+function updateGalleryCardBadges(galleryEl) {
+    if (!galleryEl) return;
+    const cards = Array.from(galleryEl.querySelectorAll('.generated-image-card'));
+    const total = cards.length;
+    const isMulti = total > 1;
+    galleryEl.classList.toggle('multi-image', isMulti);
+    const contentDiv = galleryEl.closest('.message-content');
+    if (contentDiv) {
+        contentDiv.classList.toggle('has-multi-images', isMulti);
+    }
+
+    cards.forEach((card, idx) => {
+        let badge = card.querySelector('.image-card-badge');
+        if (isMulti && !card.classList.contains('loading') && !card.classList.contains('error')) {
+            if (!badge) {
+                badge = document.createElement('span');
+                badge.className = 'image-card-badge';
+                card.appendChild(badge);
+            }
+            badge.textContent = `${idx + 1}/${total}`;
+        } else if (badge) {
+            badge.remove();
+        }
+    });
+}
+
+function renderGeneratedImageGallery(container, urls) {
+    const validUrls = urls.filter(Boolean);
+    if (validUrls.length === 0) return null;
+
+    container.classList.add('has-image-gallery');
+    if (validUrls.length > 1) {
+        container.classList.add('has-multi-images');
+    }
+
+    const gallery = document.createElement('div');
+    gallery.className = 'image-gallery-scroll' + (validUrls.length > 1 ? ' multi-image' : '');
+
+    validUrls.forEach((url, idx) => {
+        gallery.appendChild(createGeneratedImageCard(url, idx, validUrls.length));
+    });
+
+    container.appendChild(gallery);
+    return gallery;
 }
 
 function renderPdfCard(container, url, filename) {
@@ -618,13 +705,27 @@ function renderPdfCard(container, url, filename) {
     container.appendChild(card);
 }
 
-function openLightbox(url) {
-    // 重新扫描页面上的所有图片，确保顺序正确 (因为历史记录加载顺序可能不同)
-    // 简单的做法是直接用 currentSessionImages，但为了点击时的即时性，
-    // 我们可以在点击时查找 url 在数组中的位置
-    currentLightboxIndex = currentSessionImages.indexOf(url);
+function openLightbox(url, imgEl = null) {
+    // 每次打开灯箱时按当前页面 DOM 顺序同步图片列表，避免重试/编辑后残留旧图
+    const imgNodes = Array.from(chatContainer.querySelectorAll('.message-content img'));
+    const domUrls = imgNodes
+        .map(el => el.getAttribute('src') || el.src)
+        .filter(Boolean);
+
+    if (domUrls.length > 0) {
+        currentSessionImages = domUrls;
+    }
+
+    if (imgEl) {
+        currentLightboxIndex = imgNodes.indexOf(imgEl);
+    } else {
+        currentLightboxIndex = -1;
+    }
+
     if (currentLightboxIndex === -1) {
-        // 如果不在列表里（可能是新生成的），加进去
+        currentLightboxIndex = currentSessionImages.indexOf(url);
+    }
+    if (currentLightboxIndex === -1) {
         currentSessionImages.push(url);
         currentLightboxIndex = currentSessionImages.length - 1;
     }
@@ -772,7 +873,7 @@ function loadConversation(id) {
 
             const { contentDiv: msgDiv } = appendMessage('ai', msg.content, isImg);
 
-            if (isLastMsg && !isImg) {
+            if (isLastMsg) {
                 appendRetryButton(msgDiv);
             }
         }
@@ -812,8 +913,119 @@ function appendRetryButton(contentDiv) {
     contentDiv.appendChild(toolbar);
 }
 
-// 复制 AI 消息内容
-function copyAiMessageContent(contentDiv) {
+// 移除历史消息上残留的工具栏，保证只有最新一条回复展示 Copy / Retry
+function removePreviousToolbars() {
+    chatContainer.querySelectorAll('.message.ai .message-toolbar').forEach(el => el.remove());
+}
+
+// 文本复制（带非 HTTPS 场景回退）
+async function copyTextWithFallback(text) {
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+        await navigator.clipboard.writeText(text);
+        return;
+    }
+    const textarea = document.createElement('textarea');
+    textarea.value = text;
+    textarea.style.position = 'fixed';
+    textarea.style.opacity = '0';
+    document.body.appendChild(textarea);
+    textarea.select();
+    const ok = document.execCommand('copy');
+    document.body.removeChild(textarea);
+    if (!ok) throw new Error('execCommand copy failed');
+}
+
+// 将图片 URL 转为 image/png Blob（供 ClipboardItem 写入剪贴板）
+async function imageUrlToPngBlob(url) {
+    const res = await fetch(url);
+    if (!res.ok) throw new Error(`Failed to fetch image (${res.status})`);
+    const blob = await res.blob();
+    if (blob.type === 'image/png') {
+        return blob;
+    }
+
+    const objectUrl = URL.createObjectURL(blob);
+    try {
+        const img = await new Promise((resolve, reject) => {
+            const image = new Image();
+            image.onload = () => resolve(image);
+            image.onerror = reject;
+            image.src = objectUrl;
+        });
+
+        const canvas = document.createElement('canvas');
+        canvas.width = img.naturalWidth || img.width;
+        canvas.height = img.naturalHeight || img.height;
+        const ctx = canvas.getContext('2d');
+        ctx.drawImage(img, 0, 0);
+
+        const pngBlob = await new Promise((resolve, reject) => {
+            canvas.toBlob((b) => (b ? resolve(b) : reject(new Error('Canvas toBlob failed'))), 'image/png');
+        });
+        return pngBlob;
+    } finally {
+        URL.revokeObjectURL(objectUrl);
+    }
+}
+
+// 复制图片到剪贴板（优先写入 PNG 图片；不支持时回退复制图片链接）
+async function copyImageToClipboard(imgUrl, label = '图片') {
+    const fullUrl = new URL(imgUrl, window.location.origin).href;
+
+    if (navigator.clipboard && navigator.clipboard.write && typeof ClipboardItem !== 'undefined') {
+        try {
+            // 直接传入 Promise<Blob>，兼容 Safari 要求在点击手势同步调用 clipboard.write 的限制
+            const pngBlobPromise = imageUrlToPngBlob(imgUrl);
+            try {
+                await navigator.clipboard.write([new ClipboardItem({ 'image/png': pngBlobPromise })]);
+            } catch (syncErr) {
+                // 部分旧版浏览器不支持 Promise 作为 ClipboardItem 值，回退为先解析 Blob
+                const pngBlob = await pngBlobPromise;
+                await navigator.clipboard.write([new ClipboardItem({ 'image/png': pngBlob })]);
+            }
+            showToast(`已复制${label}到剪贴板`);
+            return;
+        } catch (err) {
+            console.warn('Image clipboard write failed, falling back to URL copy:', err);
+        }
+    }
+
+    try {
+        await copyTextWithFallback(fullUrl);
+        showToast('当前环境不支持直接复制图片，已复制图片链接');
+    } catch (err) {
+        console.error('复制失败:', err);
+        showToast('复制失败');
+    }
+}
+
+// 复制 AI 消息内容（支持文本与生图回复）
+async function copyAiMessageContent(contentDiv) {
+    const imgs = Array.from(contentDiv.querySelectorAll('.generated-image-card img, img'));
+    if (imgs.length > 0) {
+        let targetIndex = 0;
+        const gallery = contentDiv.querySelector('.image-gallery-scroll');
+        if (gallery && imgs.length > 1 && gallery.scrollLeft > 4) {
+            const galleryRect = gallery.getBoundingClientRect();
+            const viewportCenter = galleryRect.left + galleryRect.width / 2;
+            let bestDist = Infinity;
+            imgs.forEach((img, idx) => {
+                const rect = img.getBoundingClientRect();
+                const center = rect.left + rect.width / 2;
+                const dist = Math.abs(center - viewportCenter);
+                if (dist < bestDist) {
+                    bestDist = dist;
+                    targetIndex = idx;
+                }
+            });
+        }
+        const targetImg = imgs[targetIndex];
+        const targetUrl = targetImg.getAttribute('src') || targetImg.src;
+        const label = imgs.length > 1 ? `第 ${targetIndex + 1} 张图片` : '图片';
+        await copyImageToClipboard(targetUrl, label);
+        return;
+    }
+
     // 获取纯文本内容（去除工具栏等）
     const clonedDiv = contentDiv.cloneNode(true);
     // 移除工具栏
@@ -821,14 +1033,15 @@ function copyAiMessageContent(contentDiv) {
     if (toolbar) toolbar.remove();
 
     // 获取文本内容
-    const text = clonedDiv.innerText || clonedDiv.textContent;
+    const text = (clonedDiv.innerText || clonedDiv.textContent || '').trim();
 
-    navigator.clipboard.writeText(text.trim()).then(() => {
+    try {
+        await copyTextWithFallback(text);
         showToast('已复制到剪贴板');
-    }).catch(err => {
+    } catch (err) {
         console.error('复制失败:', err);
         showToast('复制失败');
-    });
+    }
 }
 
 function updateCurrentConversation(role, content, isImage = false) {
@@ -1088,31 +1301,71 @@ function appendMessage(role, content, isImage = false, messageIndex = -1) {
 
     // 处理 Array 格式 (多模态)
     if (Array.isArray(content)) {
-        content.forEach(item => {
-            if (item.type === 'file_url') {
-                const pdfUrl = item.file_url ? item.file_url.url : item.url;
-                const pdfName = (item.file_url ? item.file_url.name : item.name) || 'document.pdf';
-                renderPdfCard(contentDiv, pdfUrl, pdfName);
-            } else if (item.type === 'image_url') {
-                const imgUrl = item.image_url ? item.image_url.url : item.url;
-                if (imgUrl && imgUrl.toLowerCase().endsWith('.pdf')) {
-                    renderPdfCard(contentDiv, imgUrl, item.name || 'document.pdf');
+        if (role === 'ai') {
+            const imageUrls = [];
+            const otherItems = [];
+            content.forEach(item => {
+                if (item.type === 'image_url') {
+                    const imgUrl = item.image_url ? item.image_url.url : item.url;
+                    if (imgUrl && imgUrl.toLowerCase().endsWith('.pdf')) {
+                        otherItems.push(item);
+                    } else if (imgUrl) {
+                        imageUrls.push(imgUrl);
+                    }
                 } else {
-                    renderThumbnail(contentDiv, imgUrl);
+                    otherItems.push(item);
                 }
-            } else if (item.type === 'text') {
-                const textDiv = document.createElement('div');
-                renderMarkdownWithMath(item.text, textDiv);
-                contentDiv.appendChild(textDiv);
+            });
+
+            if (imageUrls.length > 0) {
+                renderGeneratedImageGallery(contentDiv, imageUrls);
             }
-        });
+
+            otherItems.forEach(item => {
+                if (item.type === 'file_url') {
+                    const pdfUrl = item.file_url ? item.file_url.url : item.url;
+                    const pdfName = (item.file_url ? item.file_url.name : item.name) || 'document.pdf';
+                    renderPdfCard(contentDiv, pdfUrl, pdfName);
+                } else if (item.type === 'image_url') {
+                    const imgUrl = item.image_url ? item.image_url.url : item.url;
+                    renderPdfCard(contentDiv, imgUrl, item.name || 'document.pdf');
+                } else if (item.type === 'text') {
+                    const textDiv = document.createElement('div');
+                    renderMarkdownWithMath(item.text, textDiv);
+                    contentDiv.appendChild(textDiv);
+                }
+            });
+        } else {
+            content.forEach(item => {
+                if (item.type === 'file_url') {
+                    const pdfUrl = item.file_url ? item.file_url.url : item.url;
+                    const pdfName = (item.file_url ? item.file_url.name : item.name) || 'document.pdf';
+                    renderPdfCard(contentDiv, pdfUrl, pdfName);
+                } else if (item.type === 'image_url') {
+                    const imgUrl = item.image_url ? item.image_url.url : item.url;
+                    if (imgUrl && imgUrl.toLowerCase().endsWith('.pdf')) {
+                        renderPdfCard(contentDiv, imgUrl, item.name || 'document.pdf');
+                    } else {
+                        renderThumbnail(contentDiv, imgUrl);
+                    }
+                } else if (item.type === 'text') {
+                    const textDiv = document.createElement('div');
+                    renderMarkdownWithMath(item.text, textDiv);
+                    contentDiv.appendChild(textDiv);
+                }
+            });
+        }
     }
     // 处理单独的图片 URL (AI生成图)
     else if (isImage) {
-        renderThumbnail(contentDiv, content);
+        if (role === 'ai') {
+            renderGeneratedImageGallery(contentDiv, [content]);
+        } else {
+            renderThumbnail(contentDiv, content);
+        }
     }
     // 纯文本
-    else {
+    else if (content) {
         renderMarkdownWithMath(content, contentDiv);
     }
 
@@ -1354,6 +1607,7 @@ async function updateMessage(messageDiv, editContainer, newText, messageIndex) {
     }
 
     // 保存更新后的对话
+    const model = modelSelect.value;
     let conv = conversations.find(c => c.id === currentConversationId);
     if (conv) {
         conv.messages = [...messageHistory];
@@ -1363,7 +1617,6 @@ async function updateMessage(messageDiv, editContainer, newText, messageIndex) {
     }
 
     // 重新生成 AI 回复
-    const model = modelSelect.value;
     updateSendButtonState(true);
 
     if (isImageModel(model)) {
@@ -1383,13 +1636,19 @@ async function regenerateLastMessage() {
 
     if (lastMsg.role === 'assistant') {
         messageHistory.pop();
-        chatContainer.lastChild.remove();
+        if (chatContainer.lastElementChild) {
+            chatContainer.lastElementChild.remove();
+        }
 
         const lastUserMsg = messageHistory[messageHistory.length - 1];
         if (lastUserMsg && lastUserMsg.role === 'user') {
             lastUserMsgText = lastUserMsg.content;
         }
     } else {
+        // 如果上一轮生成失败或被停止，移除末尾的 AI 错误/提示气泡
+        if (chatContainer.lastElementChild && chatContainer.lastElementChild.classList.contains('ai')) {
+            chatContainer.lastElementChild.remove();
+        }
         lastUserMsgText = lastMsg.content;
     }
 
@@ -1507,9 +1766,15 @@ async function handleSend() {
 }
 
 async function generateImage(messages, model = "gemini-nano-banana-3") {
-    // 创建 AbortController
-    currentAbortController = new AbortController();
+    removePreviousToolbars();
+
+    // 创建 AbortController（保留局部引用，避免 stopGeneration 置空全局引用导致判断失误）
+    const abortController = new AbortController();
+    currentAbortController = abortController;
     isGenerating = true;
+
+    const generationConversationId = currentConversationId;
+    let expectedCount = 1;
 
     const modelNameMap = {
         'gemini-nano-banana-3': 'Nano Banana 3',
@@ -1517,9 +1782,139 @@ async function generateImage(messages, model = "gemini-nano-banana-3") {
         'gemini-3.1-flash-image': 'Nano Banana 2'
     };
     const displayName = modelNameMap[model] || 'Gemini';
-    const { messageDiv: loadingMsgDiv, contentDiv: loadingContentDiv } = appendMessage('ai', `Generating image with ${displayName}...`);
-    const toolbar = loadingContentDiv.querySelector('.message-toolbar');
-    if (toolbar) toolbar.remove();
+
+    const { contentDiv } = appendMessage('ai', '');
+    contentDiv.classList.add('has-image-gallery');
+
+    const galleryEl = document.createElement('div');
+    galleryEl.className = 'image-gallery-scroll';
+    contentDiv.appendChild(galleryEl);
+
+    // 初始展示 1 张占位卡片，服务端返回 meta.count > 1 时自动扩展为多张并排占位卡片
+    const waitStart = Date.now();
+    const slotElements = [];
+    const resultsBySlot = [];
+    let failedCount = 0;
+    let firstError = '';
+
+    const createLoadingSlot = (index, total) => {
+        const placeholder = document.createElement('div');
+        placeholder.className = 'generated-image-card loading';
+        const indexText = total > 1 ? ` (${index + 1}/${total})` : '';
+        const sec = Math.round((Date.now() - waitStart) / 1000);
+        placeholder.innerHTML = `
+            <div class="image-card-spinner"></div>
+            <div class="image-card-status">${escapeHtml(displayName)} 生成中${indexText}</div>
+            <div class="image-card-elapsed">${sec}s</div>
+        `;
+        return placeholder;
+    };
+
+    const ensureSlotCount = (count) => {
+        const target = Math.max(1, parseInt(count, 10) || 1);
+        if (target <= slotElements.length) return;
+        expectedCount = target;
+        if (expectedCount > 1) {
+            contentDiv.classList.add('has-multi-images');
+            galleryEl.classList.add('multi-image');
+        }
+        // 更新已有 loading 卡片的序号文案
+        slotElements.forEach((el, idx) => {
+            if (el && el.classList.contains('loading')) {
+                const statusEl = el.querySelector('.image-card-status');
+                if (statusEl) {
+                    statusEl.textContent = `${displayName} 生成中 (${idx + 1}/${expectedCount})`;
+                }
+            }
+        });
+        while (slotElements.length < expectedCount) {
+            const idx = slotElements.length;
+            const placeholder = createLoadingSlot(idx, expectedCount);
+            galleryEl.appendChild(placeholder);
+            slotElements.push(placeholder);
+            resultsBySlot.push(null);
+        }
+    };
+
+    ensureSlotCount(1);
+
+    let waitTimer = setInterval(() => {
+        const sec = Math.round((Date.now() - waitStart) / 1000);
+        galleryEl.querySelectorAll('.image-card-elapsed').forEach(el => {
+            el.textContent = `${sec}s`;
+        });
+    }, 1000);
+    const stopWaitTimer = () => {
+        if (waitTimer) {
+            clearInterval(waitTimer);
+            waitTimer = null;
+        }
+    };
+
+    const handleImageItem = (slotIdx, url, thoughtSignature) => {
+        const itemObj = {
+            type: "image_url",
+            image_url: { url },
+            thoughtSignature
+        };
+        const targetIdx = (typeof slotIdx === 'number' && slotIdx >= 0) ? slotIdx : resultsBySlot.length;
+        resultsBySlot[targetIdx] = itemObj;
+
+        const totalDisplay = Math.max(expectedCount, resultsBySlot.length);
+        const card = createGeneratedImageCard(url, targetIdx, totalDisplay);
+        if (slotElements[targetIdx] && slotElements[targetIdx].parentNode === galleryEl) {
+            galleryEl.replaceChild(card, slotElements[targetIdx]);
+            slotElements[targetIdx] = card;
+        } else {
+            galleryEl.appendChild(card);
+            slotElements[targetIdx] = card;
+        }
+        updateGalleryCardBadges(galleryEl);
+    };
+
+    const handleSlotError = (slotIdx, errMsg) => {
+        failedCount++;
+        if (!firstError && errMsg) firstError = errMsg;
+        if (slotElements[slotIdx] && slotElements[slotIdx].classList.contains('loading')) {
+            slotElements[slotIdx].classList.remove('loading');
+            slotElements[slotIdx].classList.add('error');
+            slotElements[slotIdx].innerHTML = `<div class="image-card-error-text">生成失败</div>`;
+        }
+    };
+
+    let finalized = false;
+    const finalizeImageResult = (aborted = false) => {
+        if (finalized) return;
+        finalized = true;
+        stopWaitTimer();
+        if (generationConversationId !== currentConversationId || !contentDiv.isConnected) {
+            return;
+        }
+
+        // 移除未完成或失败的占位卡片，保证展示与历史记录一致
+        galleryEl.querySelectorAll('.generated-image-card.loading, .generated-image-card.error').forEach(el => el.remove());
+
+        const succeeded = resultsBySlot.filter(Boolean);
+        if (succeeded.length > 0) {
+            updateGalleryCardBadges(galleryEl);
+            appendRetryButton(contentDiv);
+            messageHistory.push({ role: "assistant", content: succeeded, isImage: true });
+            updateCurrentConversation('assistant', succeeded, true);
+
+            if (!aborted && failedCount > 0) {
+                showToast(`部分图片生成失败（成功 ${succeeded.length}/${expectedCount} 张）`);
+            }
+        } else {
+            contentDiv.classList.remove('has-image-gallery', 'has-multi-images');
+            if (aborted) {
+                contentDiv.innerHTML = `<span class="error-text">已停止生成</span>`;
+            } else {
+                const msg = firstError || 'Failed to generate image.';
+                contentDiv.innerHTML = `<span class="error-text">⚠️ Error: ${escapeHtml(msg)}</span>`;
+            }
+            appendRetryButton(contentDiv);
+        }
+    };
 
     try {
         const res = await fetch('/api/images/generations', {
@@ -1529,55 +1924,102 @@ async function generateImage(messages, model = "gemini-nano-banana-3") {
                 model: model,
                 messages: messages, // 直接发送整个历史
                 size: resolutionSelect ? resolutionSelect.value : "2K",
-                aspect_ratio: (aspectRatioSelect && aspectRatioSelect.value) ? aspectRatioSelect.value : ""
+                aspect_ratio: (aspectRatioSelect && aspectRatioSelect.value) ? aspectRatioSelect.value : "",
+                stream: true
             }),
-            signal: currentAbortController.signal
+            signal: abortController.signal
         });
 
-        const data = await res.json();
-
-        if (loadingMsgDiv) {
-            loadingMsgDiv.remove();
+        if (!res.ok) {
+            const errData = await res.json().catch(() => ({}));
+            const msg = (errData.error && errData.error.message) ? errData.error.message : (errData.error || `HTTP error! status: ${res.status}`);
+            firstError = msg;
+            finalizeImageResult(false);
+            return;
         }
 
-        if (data.error) {
-            const msg = (data.error && data.error.message) ? data.error.message : (data.error || "Unknown error");
-            appendMessage('ai', `Error: ${msg}`);
-        } else {
-            const resultUrl = data.data[0].url;
-            const thoughtSignature = data.data[0].thoughtSignature;
+        const contentType = (res.headers.get('content-type') || '').toLowerCase();
+        if (contentType.includes('text/event-stream') && res.body) {
+            const reader = res.body.getReader();
+            const decoder = new TextDecoder("utf-8");
+            let buffer = "";
+            let streamDone = false;
 
-            appendMessage('ai', resultUrl, true);
+            while (!streamDone) {
+                if (abortController.signal.aborted) {
+                    reader.cancel();
+                    break;
+                }
 
-            const historyContent = [{
-                type: "image_url",
-                image_url: {
-                    url: resultUrl
-                },
-                thoughtSignature: thoughtSignature
-            }];
-            messageHistory.push({ role: "assistant", content: historyContent, isImage: true });
-            updateCurrentConversation('assistant', historyContent, true);
-        }
-    } catch (e) {
-        if (e.name === 'AbortError') {
-            console.log('Image generation request was aborted');
-            // 请求被取消，静默处理
-        } else {
-            if (loadingMsgDiv) {
-                loadingMsgDiv.remove();
+                const { done, value } = await reader.read();
+                if (done) break;
+
+                buffer += decoder.decode(value, { stream: true });
+                const lines = buffer.split('\n');
+                buffer = lines.pop();
+
+                for (const rawLine of lines) {
+                    const line = rawLine.trim();
+                    if (!line.startsWith('data:')) continue;
+                    const dataStr = line.slice(5).trim();
+                    if (!dataStr) continue;
+                    if (dataStr === '[DONE]') {
+                        streamDone = true;
+                        break;
+                    }
+
+                    let evt;
+                    try { evt = JSON.parse(dataStr); } catch (e) { continue; }
+
+                    if (evt.type === 'meta' && typeof evt.count === 'number') {
+                        ensureSlotCount(evt.count);
+                    } else if (evt.type === 'image' && evt.url) {
+                        handleImageItem(evt.index, evt.url, evt.thoughtSignature);
+                    } else if (evt.type === 'error' || evt.error) {
+                        const msg = typeof evt.error === 'string'
+                            ? evt.error
+                            : ((evt.error && evt.error.message) || 'Image generation failed.');
+                        handleSlotError(typeof evt.index === 'number' ? evt.index : 0, msg);
+                    }
+                }
             }
-            appendMessage('ai', "Failed to generate image.");
+        } else {
+            // 兼容非流式 JSON 响应
+            const data = await res.json();
+            if (data.error) {
+                firstError = (data.error && data.error.message) ? data.error.message : (data.error || "Unknown error");
+            } else if (Array.isArray(data.data)) {
+                data.data.forEach((item, idx) => {
+                    if (item && item.url) {
+                        handleImageItem(idx, item.url, item.thoughtSignature);
+                    }
+                });
+            }
+        }
+
+        finalizeImageResult(abortController.signal.aborted);
+    } catch (e) {
+        if (e.name === 'AbortError' || abortController.signal.aborted) {
+            console.log('Image generation request was aborted');
+            finalizeImageResult(true);
+        } else {
             console.error(e);
+            if (!firstError) firstError = e.message || "Failed to generate image.";
+            finalizeImageResult(false);
         }
     } finally {
-        isGenerating = false;
-        currentAbortController = null;
-        updateSendButtonState(false);
+        stopWaitTimer();
+        if (currentAbortController === abortController) {
+            isGenerating = false;
+            currentAbortController = null;
+            updateSendButtonState(false);
+        }
     }
 }
 
 async function generateText(prompt, model) {
+    removePreviousToolbars();
+
     // 创建 AbortController
     currentAbortController = new AbortController();
     isGenerating = true;

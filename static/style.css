@@ -2501,3 +2501,221 @@ select#model-select:hover {
     --checker-a: #e4e4e7;
     --checker-b: #ffffff;
 }
+
+/* ===== 生图模式：多图并排横向滚动展示 ===== */
+.message.ai .message-content.has-image-gallery {
+    overflow: hidden;
+}
+
+.message.ai .message-content.has-multi-images {
+    max-width: calc(100% - 48px);
+}
+
+.image-gallery-scroll {
+    display: flex;
+    flex-direction: row;
+    flex-wrap: nowrap;
+    align-items: center;
+    gap: 0.75rem;
+    max-width: 100%;
+    overflow-x: auto;
+    overflow-y: hidden;
+    padding: 6px 4px 10px 4px;
+    scroll-behavior: smooth;
+    -webkit-overflow-scrolling: touch;
+    overscroll-behavior-x: contain;
+    scroll-snap-type: x proximity;
+    scrollbar-width: thin;
+}
+
+.image-gallery-scroll::-webkit-scrollbar {
+    height: 6px;
+}
+
+.image-gallery-scroll::-webkit-scrollbar-thumb {
+    background-color: rgba(255, 255, 255, 0.22);
+    border-radius: 999px;
+}
+
+.image-gallery-scroll::-webkit-scrollbar-thumb:hover {
+    background-color: rgba(255, 255, 255, 0.38);
+}
+
+.generated-image-card {
+    position: relative;
+    flex: 0 0 auto;
+    scroll-snap-align: start;
+    border-radius: 12px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+}
+
+.generated-image-card img {
+    margin-top: 0;
+    max-width: 300px;
+    max-height: 280px;
+    width: auto;
+    height: auto;
+}
+
+.generated-image-card img:hover {
+    transform: scale(1.02);
+}
+
+.image-gallery-scroll.multi-image .generated-image-card img {
+    max-width: 260px;
+    max-height: 240px;
+}
+
+.image-card-badge {
+    position: absolute;
+    top: 8px;
+    left: 8px;
+    padding: 2px 7px;
+    border-radius: 999px;
+    font-size: 0.7rem;
+    font-weight: 600;
+    color: #fafafa;
+    background: rgba(9, 9, 11, 0.65);
+    backdrop-filter: blur(6px);
+    border: 1px solid rgba(255, 255, 255, 0.14);
+    pointer-events: none;
+    line-height: 1.4;
+}
+
+.image-card-copy-btn {
+    position: absolute;
+    top: 8px;
+    right: 8px;
+    width: 28px;
+    height: 28px;
+    border-radius: 8px;
+    border: 1px solid rgba(255, 255, 255, 0.16);
+    background: rgba(9, 9, 11, 0.65);
+    color: #fafafa;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+    opacity: 0;
+    transition: opacity 0.2s ease, background 0.2s ease, transform 0.15s ease;
+    backdrop-filter: blur(6px);
+    z-index: 2;
+}
+
+.generated-image-card:hover .image-card-copy-btn,
+.generated-image-card:focus-within .image-card-copy-btn {
+    opacity: 1;
+}
+
+.image-card-copy-btn:hover {
+    background: rgba(99, 102, 241, 0.85);
+    border-color: rgba(255, 255, 255, 0.3);
+    transform: scale(1.06);
+}
+
+.image-card-copy-btn:active {
+    transform: scale(0.96);
+}
+
+/* 生图占位加载卡片 / 失败卡片 */
+.generated-image-card.loading,
+.generated-image-card.error {
+    width: 210px;
+    height: 210px;
+    background: rgba(255, 255, 255, 0.04);
+    border: 1px dashed rgba(255, 255, 255, 0.16);
+    flex-direction: column;
+    gap: 0.55rem;
+    padding: 1rem;
+    text-align: center;
+    color: var(--text-secondary);
+}
+
+.generated-image-card.error {
+    border-color: rgba(239, 68, 68, 0.4);
+    background: rgba(239, 68, 68, 0.08);
+    color: #f87171;
+}
+
+.image-card-spinner {
+    width: 26px;
+    height: 26px;
+    border: 2.5px solid rgba(99, 102, 241, 0.25);
+    border-top-color: var(--accent-color);
+    border-radius: 50%;
+    animation: mermaid-spin 0.85s linear infinite;
+}
+
+.image-card-status {
+    font-size: 0.8rem;
+    line-height: 1.4;
+}
+
+.image-card-elapsed {
+    font-size: 0.75rem;
+    opacity: 0.75;
+    font-variant-numeric: tabular-nums;
+}
+
+.image-card-error-text {
+    font-size: 0.82rem;
+    font-weight: 500;
+}
+
+[data-theme="light"] .image-gallery-scroll::-webkit-scrollbar-thumb {
+    background-color: rgba(0, 0, 0, 0.2);
+}
+
+[data-theme="light"] .image-gallery-scroll::-webkit-scrollbar-thumb:hover {
+    background-color: rgba(0, 0, 0, 0.35);
+}
+
+[data-theme="light"] .generated-image-card.loading {
+    background: rgba(0, 0, 0, 0.03);
+    border-color: rgba(0, 0, 0, 0.15);
+}
+
+@media (max-width: 768px) {
+    .message.ai .message-content.has-multi-images {
+        max-width: calc(100% - 40px);
+    }
+
+    .generated-image-card img {
+        max-width: 100%;
+        max-height: 250px;
+    }
+
+    .image-gallery-scroll.multi-image .generated-image-card img {
+        max-width: 210px;
+        max-height: 210px;
+    }
+
+    .generated-image-card.loading,
+    .generated-image-card.error {
+        width: 170px;
+        height: 170px;
+    }
+
+    .image-card-copy-btn {
+        opacity: 0.9;
+    }
+}
+
+@media (max-width: 480px) {
+    .message.ai .message-content.has-multi-images {
+        max-width: calc(100% - 36px);
+    }
+
+    .image-gallery-scroll.multi-image .generated-image-card img {
+        max-width: 190px;
+        max-height: 190px;
+    }
+
+    .generated-image-card.loading,
+    .generated-image-card.error {
+        width: 155px;
+        height: 155px;
+    }
+}
