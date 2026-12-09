@@ -635,12 +635,16 @@ header h1 {
     background: linear-gradient(135deg, rgba(39, 39, 42, 0.95) 0%, rgba(24, 24, 27, 0.98) 100%);
     color: var(--text-primary);
     border-top-left-radius: 0.375rem;
-    padding-bottom: 2.75rem;
     border: 1px solid rgba(255, 255, 255, 0.06);
     box-shadow:
         0 2px 12px rgba(0, 0, 0, 0.2),
         0 1px 3px rgba(0, 0, 0, 0.08);
     backdrop-filter: blur(10px);
+}
+
+.message.ai .message-content.has-toolbar,
+.message.ai .message-content:has(.message-toolbar) {
+    padding-bottom: 2.75rem;
 }
 
 .message.ai:hover .message-content {
@@ -1526,8 +1530,12 @@ select#model-select:hover {
     }
 
     .message.ai .message-content {
-        padding-bottom: 2.5rem;
         border-top-left-radius: 0.25rem;
+    }
+
+    .message.ai .message-content.has-toolbar,
+    .message.ai .message-content:has(.message-toolbar) {
+        padding-bottom: 2.5rem;
     }
 
     .message.user .message-content {
@@ -1838,7 +1846,8 @@ select#model-select:hover {
         font-size: 0.65rem;
     }
 
-    .message.ai .message-content {
+    .message.ai .message-content.has-toolbar,
+    .message.ai .message-content:has(.message-toolbar) {
         padding-bottom: 2.25rem;
     }
 }
@@ -2520,12 +2529,16 @@ select#model-select:hover {
     max-width: 100%;
     overflow-x: auto;
     overflow-y: hidden;
-    padding: 6px 4px 10px 4px;
+    padding: 2px;
     scroll-behavior: smooth;
     -webkit-overflow-scrolling: touch;
     overscroll-behavior-x: contain;
     scroll-snap-type: x proximity;
     scrollbar-width: thin;
+}
+
+.image-gallery-scroll.multi-image {
+    padding: 4px 2px 8px 2px;
 }
 
 .image-gallery-scroll::-webkit-scrollbar {

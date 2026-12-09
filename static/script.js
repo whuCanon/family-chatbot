@@ -869,11 +869,13 @@ function loadConversation(id) {
 
             if (!isImg && typeof msg.content === 'string') {
                 isImg = !!msg.content.match(/^https?:\/\/.*(png|jpg|jpeg|webp)/i);
+            } else if (!isImg && Array.isArray(msg.content)) {
+                isImg = msg.content.some(item => item.type === 'image_url' && !(item.image_url?.url || item.url || '').toLowerCase().endsWith('.pdf'));
             }
 
             const { contentDiv: msgDiv } = appendMessage('ai', msg.content, isImg);
 
-            if (isLastMsg) {
+            if (isLastMsg && !isImg) {
                 appendRetryButton(msgDiv);
             }
         }
@@ -910,12 +912,17 @@ function appendRetryButton(contentDiv) {
 
     toolbar.appendChild(copyBtn);
     toolbar.appendChild(regenBtn);
+    contentDiv.classList.add('has-toolbar');
     contentDiv.appendChild(toolbar);
 }
 
 // 移除历史消息上残留的工具栏，保证只有最新一条回复展示 Copy / Retry
 function removePreviousToolbars() {
-    chatContainer.querySelectorAll('.message.ai .message-toolbar').forEach(el => el.remove());
+    chatContainer.querySelectorAll('.message.ai .message-toolbar').forEach(el => {
+        const contentDiv = el.closest('.message-content');
+        if (contentDiv) contentDiv.classList.remove('has-toolbar');
+        el.remove();
+    });
 }
 
 // 文本复制（带非 HTTPS 场景回退）
@@ -999,33 +1006,8 @@ async function copyImageToClipboard(imgUrl, label = '图片') {
     }
 }
 
-// 复制 AI 消息内容（支持文本与生图回复）
+// 复制 AI 消息文本内容
 async function copyAiMessageContent(contentDiv) {
-    const imgs = Array.from(contentDiv.querySelectorAll('.generated-image-card img, img'));
-    if (imgs.length > 0) {
-        let targetIndex = 0;
-        const gallery = contentDiv.querySelector('.image-gallery-scroll');
-        if (gallery && imgs.length > 1 && gallery.scrollLeft > 4) {
-            const galleryRect = gallery.getBoundingClientRect();
-            const viewportCenter = galleryRect.left + galleryRect.width / 2;
-            let bestDist = Infinity;
-            imgs.forEach((img, idx) => {
-                const rect = img.getBoundingClientRect();
-                const center = rect.left + rect.width / 2;
-                const dist = Math.abs(center - viewportCenter);
-                if (dist < bestDist) {
-                    bestDist = dist;
-                    targetIndex = idx;
-                }
-            });
-        }
-        const targetImg = imgs[targetIndex];
-        const targetUrl = targetImg.getAttribute('src') || targetImg.src;
-        const label = imgs.length > 1 ? `第 ${targetIndex + 1} 张图片` : '图片';
-        await copyImageToClipboard(targetUrl, label);
-        return;
-    }
-
     // 获取纯文本内容（去除工具栏等）
     const clonedDiv = contentDiv.cloneNode(true);
     // 移除工具栏
@@ -1766,8 +1748,6 @@ async function handleSend() {
 }
 
 async function generateImage(messages, model = "gemini-nano-banana-3") {
-    removePreviousToolbars();
-
     // 创建 AbortController（保留局部引用，避免 stopGeneration 置空全局引用导致判断失误）
     const abortController = new AbortController();
     currentAbortController = abortController;
@@ -1897,7 +1877,6 @@ async function generateImage(messages, model = "gemini-nano-banana-3") {
         const succeeded = resultsBySlot.filter(Boolean);
         if (succeeded.length > 0) {
             updateGalleryCardBadges(galleryEl);
-            appendRetryButton(contentDiv);
             messageHistory.push({ role: "assistant", content: succeeded, isImage: true });
             updateCurrentConversation('assistant', succeeded, true);
 
@@ -1912,7 +1891,6 @@ async function generateImage(messages, model = "gemini-nano-banana-3") {
                 const msg = firstError || 'Failed to generate image.';
                 contentDiv.innerHTML = `<span class="error-text">⚠️ Error: ${escapeHtml(msg)}</span>`;
             }
-            appendRetryButton(contentDiv);
         }
     };
 
