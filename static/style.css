@@ -1184,17 +1184,111 @@ textarea {
     display: flex;
     justify-content: space-between;
     align-items: center;
+    gap: 0.5rem;
     padding: 0 0.5rem;
+}
+
+/* 左侧工具栏：单行显示，超出时横向滑动（不再换行把开关挤到第二层） */
+.menu-left {
+    display: flex;
+    gap: 0.5rem;
+    align-items: center;
+    flex-wrap: nowrap;
+    flex: 1 1 auto;
+    min-width: 0;
+    overflow-x: auto;
+    overflow-y: hidden;
+    -webkit-overflow-scrolling: touch;
+    overscroll-behavior-x: contain;
+    scrollbar-width: none;
+    padding: 2px 0;
+}
+
+.menu-left::-webkit-scrollbar {
+    display: none;
+}
+
+.menu-left > * {
+    flex-shrink: 0;
+}
+
+/* 可继续滑动时在边缘渐隐提示 */
+.menu-left.fade-right {
+    -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 24px), transparent);
+    mask-image: linear-gradient(to right, #000 calc(100% - 24px), transparent);
+}
+
+.menu-left.fade-left {
+    -webkit-mask-image: linear-gradient(to right, transparent, #000 24px);
+    mask-image: linear-gradient(to right, transparent, #000 24px);
+}
+
+.menu-left.fade-left.fade-right {
+    -webkit-mask-image: linear-gradient(to right, transparent, #000 24px, #000 calc(100% - 24px), transparent);
+    mask-image: linear-gradient(to right, transparent, #000 24px, #000 calc(100% - 24px), transparent);
+}
+
+.menu-right {
+    display: flex;
+    gap: 0.5rem;
+    align-items: center;
+    flex-shrink: 0;
+    margin-left: auto;
+}
+
+/* 图标 + 下拉框组合控件（思考强度 / 分辨率 / 宽高比） */
+.select-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.1rem;
+    height: 36px;
+    background: var(--card-bg);
+    border: 1px solid var(--border-color);
+    border-radius: 0.75rem;
+    padding: 0 0.25rem 0 0.6rem;
+    cursor: pointer;
+    transition: border-color 0.2s;
+    white-space: nowrap;
+}
+
+.select-chip:hover,
+.select-chip:focus-within {
+    border-color: var(--text-secondary);
+}
+
+.select-chip .chip-icon {
+    color: var(--text-secondary, #a1a1aa);
+    flex-shrink: 0;
+}
+
+.select-chip select {
+    background: transparent;
+    border: none;
+    color: var(--text-primary);
+    height: 100%;
+    padding: 0 0.35rem 0 0.2rem;
+    font-family: inherit;
+    font-size: 0.875rem;
+    cursor: pointer;
+    outline: none;
+}
+
+.select-chip select option,
+select#model-select option {
+    background: var(--card-bg);
+    color: var(--text-primary);
 }
 
 .menu-icon-btn {
     display: inline-flex;
     align-items: center;
     justify-content: center;
+    width: 36px;
+    height: 36px;
     background: var(--card-bg, #18181b);
     border: 1px solid var(--border-color, #27272a);
-    border-radius: 0.6rem;
-    padding: 0.4rem;
+    border-radius: 0.75rem;
+    padding: 0;
     cursor: pointer;
     outline: none;
     color: var(--text-secondary, #a1a1aa);
@@ -1207,30 +1301,33 @@ textarea {
     background: rgba(255, 255, 255, 0.06);
 }
 
-select#model-select, select#resolution-select, select#aspect-ratio-select {
+select#model-select {
+    height: 36px;
     background: var(--card-bg);
     border: 1px solid var(--border-color);
     color: var(--text-primary);
-    padding: 0.5rem 1rem;
+    padding: 0 0.75rem;
     border-radius: 0.75rem;
     cursor: pointer;
+    font-family: inherit;
     font-size: 0.875rem;
     outline: none;
     transition: all 0.2s;
 }
 
-select#model-select:hover, select#resolution-select:hover, select#aspect-ratio-select:hover {
+select#model-select:hover {
     border-color: var(--text-secondary);
 }
 
 .search-toggle-btn {
     display: inline-flex;
     align-items: center;
-    gap: 0.5rem;
+    gap: 0.45rem;
+    height: 36px;
     background: var(--card-bg, #18181b);
     border: 1px solid var(--border-color, #27272a);
     border-radius: 0.75rem;
-    padding: 0.4rem 0.7rem;
+    padding: 0 0.7rem;
     cursor: pointer;
     outline: none;
     user-select: none;
@@ -1548,16 +1645,49 @@ select#model-select:hover, select#resolution-select:hover, select#aspect-ratio-s
     /* 模型选择器移动端优化 */
     .menu-bar {
         padding: 0 0.25rem;
+        gap: 0.35rem;
     }
 
-    select#model-select, select#resolution-select, select#aspect-ratio-select {
-        padding: 0.4rem 0.75rem;
+    .menu-left {
+        gap: 0.35rem;
+    }
+
+    .menu-right {
+        gap: 0.35rem;
+    }
+
+    .menu-icon-btn {
+        width: 32px;
+        height: 32px;
+        border-radius: 0.6rem;
+    }
+
+    select#model-select {
+        height: 32px;
+        padding: 0 0.55rem;
         font-size: 0.8rem;
         border-radius: 0.6rem;
     }
 
+    .select-chip {
+        height: 32px;
+        padding: 0 0.15rem 0 0.45rem;
+        border-radius: 0.6rem;
+    }
+
+    .select-chip .chip-icon {
+        width: 14px;
+        height: 14px;
+    }
+
+    .select-chip select {
+        padding: 0 0.25rem 0 0.15rem;
+        font-size: 0.8rem;
+    }
+
     .search-toggle-btn {
-        padding: 0.3rem 0.55rem;
+        height: 32px;
+        padding: 0 0.55rem;
         gap: 0.35rem;
         border-radius: 0.6rem;
     }
@@ -2303,8 +2433,9 @@ select#model-select:hover, select#resolution-select:hover, select#aspect-ratio-s
 [data-theme="light"] .menu-icon-btn,
 [data-theme="light"] .search-toggle-btn,
 [data-theme="light"] select#model-select,
-[data-theme="light"] select#resolution-select,
-[data-theme="light"] select#aspect-ratio-select {
+[data-theme="light"] .select-chip,
+[data-theme="light"] .select-chip select option,
+[data-theme="light"] select#model-select option {
     background: #ffffff;
 }
 [data-theme="light"] .search-toggle-btn.active { background: rgba(99, 102, 241, 0.1); }
@@ -2343,4 +2474,30 @@ select#model-select:hover, select#resolution-select:hover, select#aspect-ratio-s
 @keyframes thinking-pulse {
     0%, 100% { opacity: 0.3; transform: scale(0.85); }
     50% { opacity: 1; transform: scale(1.15); }
+}
+
+/* 透明 PNG 预览：棋盘格底纹，使透明区域清晰可见（不透明图片会完全覆盖底纹） */
+.message-content img,
+.preview-item img,
+.lightbox-image {
+    --checker-a: #3f3f46;
+    --checker-b: #27272a;
+    background-color: var(--checker-b);
+    background-image:
+        linear-gradient(45deg, var(--checker-a) 25%, transparent 25%),
+        linear-gradient(-45deg, var(--checker-a) 25%, transparent 25%),
+        linear-gradient(45deg, transparent 75%, var(--checker-a) 75%),
+        linear-gradient(-45deg, transparent 75%, var(--checker-a) 75%);
+    background-size: 16px 16px;
+    background-position: 0 0, 0 8px, 8px -8px, -8px 0;
+}
+.preview-item img {
+    background-size: 10px 10px;
+    background-position: 0 0, 0 5px, 5px -5px, -5px 0;
+}
+[data-theme="light"] .message-content img,
+[data-theme="light"] .preview-item img,
+[data-theme="light"] .lightbox-image {
+    --checker-a: #e4e4e7;
+    --checker-b: #ffffff;
 }

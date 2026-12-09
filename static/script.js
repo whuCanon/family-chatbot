@@ -10,16 +10,51 @@ const modelSelect = document.getElementById('model-select');
 const searchToggleBtn = document.getElementById('search-toggle-btn');
 const resolutionSelect = document.getElementById('resolution-select');
 const aspectRatioSelect = document.getElementById('aspect-ratio-select');
+const thinkingLevelSelect = document.getElementById('thinking-level-select');
+const thinkingChip = document.getElementById('thinking-chip');
+const resolutionChip = document.getElementById('resolution-chip');
+const aspectRatioChip = document.getElementById('aspect-ratio-chip');
+const menuLeft = document.getElementById('menu-left');
 const sidebarNewChatBtn = document.getElementById('sidebar-new-chat-btn');
 const toggleSidebarBtn = document.getElementById('toggle-sidebar-btn');
 const closeSidebarBtn = document.getElementById('close-sidebar-btn');
 const sidebar = document.getElementById('history-sidebar');
 const historyList = document.getElementById('history-list');
 
-const IMAGE_MODELS = ['gemini-3.1-flash-image', 'gemini-nano-banana-2.1'];
+const IMAGE_MODELS = ['gemini-3.1-flash-image', 'gemini-nano-banana-2.1', 'gemini-nano-banana-3'];
 function isImageModel(model) {
     return IMAGE_MODELS.includes(model);
 }
+
+// 旧模型 / 已下线模型别名映射（用于恢复历史对话）
+const MODEL_ALIASES = {
+    'gemini-3.1-pro-preview': 'gemini-4-neon',
+    'gemini-4': 'gemini-4-neon',
+    'gemini-4-pro': 'gemini-4-neon',
+    'gemini-4-argon': 'gemini-4-neon',
+    'gemini-4-flash': 'gemini-4-hydrogen',
+    'gemini-3.6-flash': 'gemini-4-hydrogen', // Gemini 3.6 Flash 已移除，映射为 Gemini 4 Flash
+    'gemini-3-pro-image-preview': 'gemini-3.1-flash-image'
+};
+function normalizeModel(model) {
+    return MODEL_ALIASES[model] || model;
+}
+
+// 思考强度（仅文本模型：Gemini 4 Flash / Pro）
+const THINKING_LEVELS = ['low', 'medium', 'high', 'xhigh'];
+if (thinkingLevelSelect) {
+    const savedLevel = localStorage.getItem('thinking_level');
+    if (THINKING_LEVELS.includes(savedLevel)) thinkingLevelSelect.value = savedLevel;
+    thinkingLevelSelect.addEventListener('change', () => {
+        localStorage.setItem('thinking_level', thinkingLevelSelect.value);
+        updateMenuScrollFade();
+    });
+}
+function getThinkingLevel() {
+    const v = thinkingLevelSelect ? thinkingLevelSelect.value : 'medium';
+    return THINKING_LEVELS.includes(v) ? v : 'medium';
+}
+
 
 // Search Toggle State
 let isSearchEnabled = localStorage.getItem('search_enabled') === 'true';
@@ -392,6 +427,7 @@ function showApp() {
     }
     loadHistory();
     startNewChat();
+    requestAnimationFrame(updateMenuScrollFade);
 }
 
 // Sidebar Logic
@@ -698,11 +734,12 @@ function loadConversation(id) {
 
     // 恢复该历史对话最后记录的模型项
     if (conv.model) {
-        let targetModel = conv.model;
-        // 兼容老模型别名
-        if (targetModel === 'gemini-3.1-pro-preview' || targetModel === 'gemini-4' || targetModel === 'gemini-4-pro' || targetModel === 'gemini-4-argon') targetModel = 'gemini-4-neon';
-        if (targetModel === 'gemini-4-flash') targetModel = 'gemini-4-hydrogen';
-        if (targetModel === 'gemini-3-pro-image-preview') targetModel = 'gemini-3.1-flash-image';
+        let targetModel = normalizeModel(conv.model);
+        if (targetModel !== conv.model) {
+            // 将历史记录中的旧模型名同步更新为新模型
+            conv.model = targetModel;
+            saveHistory();
+        }
 
         const optionExists = Array.from(modelSelect.options).some(opt => opt.value === targetModel);
         if (optionExists) {
@@ -1469,12 +1506,13 @@ async function handleSend() {
     // 按钮状态会在 generateText/generateImage 的 finally 中恢复
 }
 
-async function generateImage(messages, model = "gemini-nano-banana-2.1") {
+async function generateImage(messages, model = "gemini-nano-banana-3") {
     // 创建 AbortController
     currentAbortController = new AbortController();
     isGenerating = true;
 
     const modelNameMap = {
+        'gemini-nano-banana-3': 'Nano Banana 3',
         'gemini-nano-banana-2.1': 'Nano Banana 2.1',
         'gemini-3.1-flash-image': 'Nano Banana 2'
     };
@@ -1561,6 +1599,7 @@ async function generateText(prompt, model) {
                 model: model,
                 messages: messageHistory,
                 web_search: isSearchEnabled,
+                thinking_level: getThinkingLevel(),
                 stream: true
             }),
             signal: currentAbortController.signal
@@ -1710,16 +1749,44 @@ let previousModel = modelSelect.value;
 
 function updateControlsVisibility(model) {
     const isImage = isImageModel(model);
-    if (resolutionSelect) {
-        resolutionSelect.style.display = isImage ? 'inline-block' : 'none';
+    if (resolutionChip) {
+        resolutionChip.style.display = isImage ? 'inline-flex' : 'none';
     }
-    if (aspectRatioSelect) {
-        aspectRatioSelect.style.display = isImage ? 'inline-block' : 'none';
+    if (aspectRatioChip) {
+        aspectRatioChip.style.display = isImage ? 'inline-flex' : 'none';
+    }
+    if (thinkingChip) {
+        thinkingChip.style.display = isImage ? 'none' : 'inline-flex';
     }
     if (searchToggleBtn) {
         searchToggleBtn.style.display = isImage ? 'none' : 'inline-flex';
     }
+    requestAnimationFrame(updateMenuScrollFade);
 }
+
+// 工具栏横向滑动：根据滚动位置在两侧显示渐隐提示
+function updateMenuScrollFade() {
+    if (!menuLeft) return;
+    const maxScroll = menuLeft.scrollWidth - menuLeft.clientWidth;
+    menuLeft.classList.toggle('fade-left', menuLeft.scrollLeft > 2);
+    menuLeft.classList.toggle('fade-right', maxScroll - menuLeft.scrollLeft > 2);
+}
+if (menuLeft) {
+    menuLeft.addEventListener('scroll', updateMenuScrollFade, { passive: true });
+    menuLeft.addEventListener('wheel', (e) => {
+        if (menuLeft.scrollWidth <= menuLeft.clientWidth) return;
+        if (Math.abs(e.deltaY) > Math.abs(e.deltaX)) {
+            e.preventDefault();
+            menuLeft.scrollLeft += e.deltaY;
+        }
+    }, { passive: false });
+    if (typeof ResizeObserver !== 'undefined') {
+        new ResizeObserver(updateMenuScrollFade).observe(menuLeft);
+    }
+    window.addEventListener('resize', updateMenuScrollFade);
+}
+if (resolutionSelect) resolutionSelect.addEventListener('change', updateMenuScrollFade);
+if (aspectRatioSelect) aspectRatioSelect.addEventListener('change', updateMenuScrollFade);
 
 // 初始化时控制控件是否显示
 updateControlsVisibility(previousModel);
@@ -1732,6 +1799,7 @@ modelSelect.addEventListener('change', () => {
 
     // 仅在文本模型与生图模型互相切换时自动开启新对话（生图模型之间互相切换不重新开窗口）
     if (isImageModel(newModel) !== isImageModel(previousModel)) {
+        if (menuLeft) menuLeft.scrollLeft = 0;
         startNewChat();
     } else {
         // 同类型模型间切换时，同步更新当前对话记录的模型信息

@@ -37,10 +37,32 @@ try:
 except:
     MAX_OUTPUT_TOKENS = 8192
 
-try:
-    TEMPERATURE = float(os.getenv("TEMPERATURE", "1.0"))
-except:
-    TEMPERATURE = 1.0
+# 文本模型（Gemini 4 Flash / Pro）支持的思考强度
+THINKING_LEVELS = ["low", "medium", "high", "xhigh"]
+DEFAULT_THINKING_LEVEL = os.getenv("THINKING_LEVEL", "medium").lower()
+if DEFAULT_THINKING_LEVEL not in THINKING_LEVELS:
+    DEFAULT_THINKING_LEVEL = "medium"
+
+# 文本模型别名映射（含已下线模型，历史对话统一映射到当前可用模型）
+TEXT_MODEL_ALIASES = {
+    "gemini-4": "gemini-4-neon",
+    "gemini-4.0": "gemini-4-neon",
+    "gemini-4-pro": "gemini-4-neon",
+    "gemini-4-argon": "gemini-4-neon",
+    "gemini-3.1-pro-preview": "gemini-4-neon",
+    "gemini-4-flash": "gemini-4-hydrogen",
+    "gemini-3.6-flash": "gemini-4-hydrogen",  # Gemini 3.6 Flash 已移除，映射为 Gemini 4 Flash
+}
+SUPPORTED_TEXT_MODELS = ["gemini-4-hydrogen", "gemini-4-neon"]
+
+# 生图模型别名映射
+IMAGE_MODEL_ALIASES = {
+    "nano-banana-3": "gemini-nano-banana-3",
+    "nano-banana-2.1": "gemini-nano-banana-2.1",
+    "nano-banana-2": "gemini-3.1-flash-image",
+    "gemini-3-pro-image-preview": "gemini-3.1-flash-image",
+}
+SUPPORTED_IMAGE_MODELS = ["gemini-nano-banana-3", "gemini-nano-banana-2.1", "gemini-3.1-flash-image"]
 
 IMAGE_CACHE_DIR = "logs/cache_images"
 if not os.path.exists(IMAGE_CACHE_DIR):
@@ -89,6 +111,18 @@ def cleanup_old_images():
                 print(f"Error deleting old cached file {f}: {e}")
     except Exception as e:
         print(f"Cleanup failed: {e}")
+
+def has_transparency(img):
+    """判断图片是否含有透明像素（RGBA/LA/调色板透明色）"""
+    if img.mode in ("RGBA", "LA", "PA"):
+        try:
+            alpha = img.getchannel("A")
+            return alpha.getextrema()[0] < 255
+        except Exception:
+            return True
+    if img.mode == "P":
+        return "transparency" in img.info
+    return False
 
 def process_and_save_file(file):
     """保存上传的文件（图片或PDF），严格检查最大10MB限制"""
@@ -149,9 +183,19 @@ def process_and_save_file(file):
             if needs_conversion or needs_resize:
                 if needs_resize:
                     img.thumbnail((1920, 1920))
-                if img.mode not in ("RGB",):
-                    img = img.convert("RGB")
-                img.save(filepath, "JPEG", quality=85)
+                if has_transparency(img):
+                    # 含透明通道（PNG/WebP/HEIC 等）：转存为 RGBA PNG，避免透明区域被填成黑/白底
+                    if img.mode != "RGBA":
+                        img = img.convert("RGBA")
+                    filename = f"{os.path.splitext(filename)[0]}.png"
+                    filepath = os.path.join(IMAGE_CACHE_DIR, filename)
+                    img.save(filepath, "PNG", optimize=True)
+                else:
+                    if img.mode not in ("RGB",):
+                        img = img.convert("RGB")
+                    filename = f"{os.path.splitext(filename)[0]}.jpg"
+                    filepath = os.path.join(IMAGE_CACHE_DIR, filename)
+                    img.save(filepath, "JPEG", quality=85)
             else:
                 shutil.move(temp_filepath, filepath)
                 temp_filepath = None
@@ -375,8 +419,10 @@ def convert_openai_to_gemini(messages):
                             base64_str = encode_image_from_path(local_path)
                             if base64_str:
                                 mime_type = "image/jpeg"
-                                if filename.endswith('.png'): mime_type = "image/png"
-                                elif filename.endswith('.webp'): mime_type = "image/webp"
+                                lower_name = filename.lower()
+                                if lower_name.endswith('.png'): mime_type = "image/png"
+                                elif lower_name.endswith('.webp'): mime_type = "image/webp"
+                                elif lower_name.endswith('.gif'): mime_type = "image/gif"
                                 parts.append({
                                     "inlineData": {
                                         "mimeType": mime_type,
@@ -451,27 +497,36 @@ def extract_thought_title(text):
     first = text.strip().split('\n', 1)[0].strip().strip('*').strip()
     return first[:80]
 
-def stream_gemini_native(model_name, messages, web_search=False):
-    """使用 Google Gemini 原生 API 进行流式生成，支持网络搜索 Grounding"""
-    if model_name in ["gemini-4", "gemini-4.0", "gemini-4-pro", "gemini-4-argon", "gemini-3.1-pro-preview"]:
-        model_name = "gemini-4-neon"
-    elif model_name in ["gemini-4-flash"]:
+def normalize_text_model(model_name):
+    """将别名/已下线模型映射为当前支持的文本模型，未知模型回退到 Gemini 4 Flash"""
+    model_name = TEXT_MODEL_ALIASES.get(model_name, model_name)
+    if model_name not in SUPPORTED_TEXT_MODELS:
         model_name = "gemini-4-hydrogen"
+    return model_name
+
+def normalize_thinking_level(level):
+    level = str(level or "").strip().lower()
+    return level if level in THINKING_LEVELS else DEFAULT_THINKING_LEVEL
+
+def stream_gemini_native(model_name, messages, web_search=False, thinking_level=None):
+    """使用 Google Gemini 原生 API 进行流式生成，支持网络搜索 Grounding 与思考强度"""
+    model_name = normalize_text_model(model_name)
+    thinking_level = normalize_thinking_level(thinking_level)
 
     # alt=sse：按 SSE 逐块返回，每块是一行完整 JSON，便于实时转发
     target_url = GEMINI_NATIVE_URL.format(model=model_name) + f"?alt=sse&key={GEMINI_API_KEY}"
-    print(f"[Gemini Native] Generating content with model: {model_name}, web_search: {web_search}")
+    print(f"[Gemini Native] Generating content with model: {model_name}, thinking_level: {thinking_level}, web_search: {web_search}")
     headers = {"Content-Type": "application/json"}
     contents = convert_openai_to_gemini(messages)
 
     generation_config = {
         "maxOutputTokens": MAX_OUTPUT_TOKENS,
+        # includeThoughts：返回思考摘要，用于在等待期间给前端展示进度
+        "thinkingConfig": {
+            "includeThoughts": True,
+            "thinkingLevel": thinking_level.upper()
+        }
     }
-    if not model_name.startswith("gemini-4"):
-        generation_config["temperature"] = TEMPERATURE
-    else:
-        # 返回思考摘要，用于在等待期间给前端展示进度
-        generation_config["thinkingConfig"] = {"includeThoughts": True}
 
     payload = {
         "contents": contents,
@@ -625,13 +680,14 @@ def chat_proxy():
     model = data.get('model') or 'gemini-4-hydrogen'
     raw_messages = data.get('messages', [])
     web_search = data.get('web_search', False) or data.get('enable_search', False) or data.get('search', False)
+    thinking_level = data.get('thinking_level') or data.get('thinkingLevel')
     
     MAX_HISTORY = 50
     if len(raw_messages) > MAX_HISTORY:
         raw_messages = raw_messages[-MAX_HISTORY:]
 
     resp = Response(
-        stream_with_context(with_keepalive(stream_gemini_native(model, raw_messages, web_search=web_search))),
+        stream_with_context(with_keepalive(stream_gemini_native(model, raw_messages, web_search=web_search, thinking_level=thinking_level))),
         content_type='text/event-stream'
     )
     resp.headers['Cache-Control'] = 'no-cache'
@@ -697,11 +753,10 @@ def image_proxy():
 
     gemini_contents = convert_openai_to_gemini(messages)
     
-    gemini_model = req_data.get('model', 'gemini-nano-banana-2.1')
-    if gemini_model in ["nano-banana-2.1", "gemini-nano-banana-2.1"]:
-        gemini_model = "gemini-nano-banana-2.1"
-    elif gemini_model in ["nano-banana-2", "gemini-3.1-flash-image"]:
-        gemini_model = "gemini-3.1-flash-image"
+    gemini_model = req_data.get('model') or 'gemini-nano-banana-3'
+    gemini_model = IMAGE_MODEL_ALIASES.get(gemini_model, gemini_model)
+    if gemini_model not in SUPPORTED_IMAGE_MODELS:
+        return jsonify({"error": {"message": f"Unsupported image model: {gemini_model}"}}), 400
 
     google_url = f"https://generativelanguage.googleapis.com/v1beta/models/{gemini_model}:generateContent?key={GEMINI_API_KEY}"
     
@@ -750,8 +805,9 @@ def image_proxy():
         image_data_obj = target_part.get('inlineData') or target_part.get('inline_data')
         img_data = base64.b64decode(image_data_obj.get('data'))
         
-        file_ext = ".jpg"
-        if image_data_obj.get('mimeType') == 'image/png': file_ext = ".png"
+        # 按返回的 MIME 类型保存，PNG 保留 Alpha 通道（透明背景）
+        result_mime = image_data_obj.get('mimeType') or image_data_obj.get('mime_type') or ''
+        file_ext = {"image/png": ".png", "image/webp": ".webp"}.get(result_mime, ".jpg")
         
         filename = f"{uuid.uuid4()}"
         filepath = os.path.join(IMAGE_CACHE_DIR, f"{filename}{file_ext}")
